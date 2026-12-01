@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Disallow: /kasir.html
+Sitemap: https://partacmobil.my.id/sitemap.xml
