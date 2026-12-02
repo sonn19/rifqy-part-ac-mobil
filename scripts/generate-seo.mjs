@@ -19,5 +19,7 @@ for(const p of products){const path='produk/'+hash(p.id)+'.html';const category=
 const list=a=>'<ul>'+a.map(x=>'<li><a href="/'+x.path+'">'+esc(x.p.name)+' — '+esc(x.p.sku)+'</a></li>').join('')+'</ul>';
 let links=[];for(const [name,items] of groups){const path='kategori/'+slug(name)+'-'+hash(name).slice(0,8)+'.html';await fs.writeFile(path,page(name+' AC Mobil',path,list(items)));urls.push(path);links.push('<li><a href="/'+path+'">'+esc(name)+'</a></li>');}
 await fs.writeFile('kategori/index.html',page('Kategori Spare Part AC Mobil','kategori/','<ul>'+links.join('')+'</ul>'));urls.push('kategori/');
+const pricePath='daftar-harga.html';
+await fs.writeFile(pricePath,page('Daftar Harga Spare Part AC Mobil',pricePath,'<p>Harga retail per unit berdasarkan katalog terakhir. Konfirmasi harga dan stok sebelum memesan.</p><ul>'+products.slice().sort((a,b)=>a.name.localeCompare(b.name,'id')).map(p=>'<li><a href="/produk/'+hash(p.id)+'.html">'+esc(p.name)+'</a> — Rp '+p.retail.toLocaleString('id-ID')+' · '+(p.available?'Tersedia':'Belum tersedia')+'</li>').join('')+'</ul>'));urls.push(pricePath);
 for(const file of await fs.readdir('artikel'))if(file.endsWith('.html')&&file!=='index.html')urls.push('artikel/'+file);
 await fs.writeFile('sitemap.xml','<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+urls.map(u=>'<url><loc>'+base+u+'</loc></url>').join('\n')+'</urlset>');console.log('Generated '+products.length+' products, '+groups.size+' categories');
