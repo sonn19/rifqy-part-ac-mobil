@@ -5,10 +5,10 @@ let operations={suppliers:[],purchases:[],expenses:[],stock_counts:[],supplier_p
 const operationsRoutes=['purchasing','cashbook','inventory-count','profit','labels'];
 const navEntries=[['purchasing','Pembelian supplier','package'],['cashbook','Buku kas','wallet'],['inventory-count','Stok opname','clipboard'],['profit','Laba rugi','chart'],['labels','Label barcode','tag']];
 const validNum=x=>Number.isSafeInteger(Number(x))&&Number(x)>=0&&String(x).trim()!=='';
-async function refreshOperations(){if(demoMode||!cloudState)return;const {data,error}=await sb.rpc('rifqy_operations_state');if(error)throw error;operations=data||operations;}
+async function refreshOperations(){if(demoMode||!cloudState||!isOwner())return;const {data,error}=await sb.rpc('rifqy_operations_state');if(error)throw error;operations=data||operations;operationsLoaded=true;operationsError=false;}
 window.refreshRifqyOperations=refreshOperations;
-let operationsLoading=false;
-async function ensureOperations(){if(operationsLoading)return;operationsLoading=true;try{await refreshOperations();if(operationsRoutes.includes(location.hash.slice(1)))render()}catch(e){console.warn('Gagal memuat data supplier',e);toast('Data supplier gagal dimuat. Coba buka tab kembali.')}finally{operationsLoading=false}}
+let operationsLoading=false,operationsLoaded=false,operationsError=false;
+async function ensureOperations(){if(operationsLoading)return;operationsLoading=true;operationsError=false;try{await refreshOperations();if(operationsRoutes.includes(location.hash.slice(1)))render()}catch(e){console.warn('Gagal memuat data supplier',e);operationsError=true;if(operationsRoutes.includes(location.hash.slice(1)))render()}finally{operationsLoading=false}}
 window.loadCloud=async function(session){await previousLoad(session)};
 function navHtml(){return navEntries.map(([id,label])=>'<a href="#'+id+'" class="'+(location.hash==='#'+id?'active':'')+'">'+icon('products')+label+'</a>').join('')}
 window.render=function(){
@@ -17,7 +17,14 @@ window.render=function(){
  history.replaceState(null,'','#dashboard');previousRender();history.replaceState(null,'','#'+target);route=target;
  $('#nav').insertAdjacentHTML('beforeend',navHtml());$('#crumb').textContent=navEntries.find(x=>x[0]===target)[1];
  if(!isOwner()){$('#app').innerHTML='<section class="panel">Hanya owner dapat mengakses fitur ini.</section>';return}
- if(target==='purchasing'&&operations.suppliers.length===0&&operations.purchases.length===0){$('#app').innerHTML='<section class="panel" style="padding:24px">Memuat riwayat pembelian supplier…</section>';ensureOperations();return}
+ if(target!=='labels'&&!operationsLoaded){
+  $('#app').innerHTML=operationsError
+   ? '<section class="panel" style="padding:24px">Data operasional gagal dimuat. <button class="btn" id="retry-operations">Coba lagi</button></section>'
+   : '<section class="panel" style="padding:24px">Memuat data operasional…</section>';
+  if(operationsError)$('#retry-operations').onclick=ensureOperations;
+  else ensureOperations();
+  return;
+ }
  $('#app').innerHTML=operationsPage(target);
  $('#app').querySelectorAll('[data-supplier-invoice]').forEach(button=>button.addEventListener('click',()=>selectSupplierInvoice(button.dataset.supplierInvoice)));
  $('#app').querySelectorAll('[data-print-purchase]').forEach(button=>button.addEventListener('click',()=>printSupplierReceipt(button.dataset.printPurchase)));
@@ -39,15 +46,19 @@ function operationsPage(r){
  return start+'<p>Pilih barang lalu cetak label SKU dan barcode.</p><div class="field"><label>Produk</label>'+productSelect()+'</div><button class="btn" onclick="printOperationLabel()">Cetak label</button><div id="op-label-preview"></div></section>';
 }
 function simpleTable(headers,rows){return '<div class="table-wrap"><table><thead><tr>'+headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+(v&&typeof v==='object'&&typeof v.html==='string'?v.html:esc(v))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'}
+let pendingOperation,pendingSupplierPayment;
 window.saveOperation=async function(action){
- if(cloudBusy)return;const val=id=>$('#op-'+id)?.value||'',id='OP-'+newId();let data={id};
+ if(cloudBusy)return;const val=id=>$('#op-'+id)?.value||'';const data={};
  if(action==='supplier'){data.name=val('supplier-name').trim();data.phone=val('supplier-phone');if(!data.name)return toast('Isi nama supplier')}
  if(action==='expense'){data.category=val('category')||'Lainnya';data.description=val('description').trim();data.amount=val('amount');if(!data.description||!validNum(data.amount)||Number(data.amount)===0)return toast('Periksa keterangan dan nominal')}
  if(action==='stock_count'){data.product_id=val('product');data.actual_qty=val('actual');data.note=val('note');if(!validNum(data.actual_qty))return toast('Jumlah fisik tidak valid')}
  if(action==='purchase'){data.supplier_id=val('supplier');data.items=[{product_id:val('product'),qty:val('qty'),cost:val('cost')}];data.paid=val('paid');data.note=val('note');if(!data.supplier_id||!validNum(val('qty'))||Number(val('qty'))===0||!validNum(val('cost'))||!validNum(data.paid))return toast('Periksa supplier, jumlah, harga modal, dan pembayaran');if(Number(data.paid)>Number(val('qty'))*Number(val('cost')))return toast('Pembayaran melebihi total pembelian')}
  if(!confirm('Simpan '+action+'? Perubahan stok dan pembukuan akan dicatat.'))return;
+ const signature=JSON.stringify({action,data});
+ if(pendingOperation?.signature!==signature)pendingOperation={signature,id:'OP-'+newId()};
+ data.id=pendingOperation.id;
  cloudBusy=true;
- try{const {error}=await sb.rpc('rifqy_operations_write',{p_action:action,p_data:data});if(error)throw error;await previousLoad(cloudSession);await refreshOperations();render();toast('Data berhasil disimpan.')}catch(e){toast(authError(e))}finally{cloudBusy=false}
+ try{const {error}=await sb.rpc('rifqy_operations_write',{p_action:action,p_data:data});if(error)throw error;pendingOperation=null;try{await previousLoad(cloudSession);await refreshOperations();render();toast('Data berhasil disimpan.')}catch(e){toast('Data tersimpan. Muat ulang untuk melihat perubahannya.')}}catch(e){toast(authError(e))}finally{cloudBusy=false}
 };
 window.selectSupplierInvoice=function(id){
  const select=$('#op-debt-purchase');
@@ -76,11 +87,14 @@ window.paySupplierDebt=async function(){
  const remaining=Number(purchase.total)-Number(purchase.paid)-previous;
  if(Number(amountText)>remaining)return toast('Pembayaran melebihi sisa utang '+money(remaining));
  if(!confirm('Catat pembayaran supplier '+money(Number(amountText))+'?'))return;
+ const signature=JSON.stringify({purchaseId,amount:Number(amountText),method,note});
+ if(pendingSupplierPayment?.signature!==signature)pendingSupplierPayment={signature,id:'SP-'+newId()};
  cloudBusy=true;
  try{
-  const {error}=await sb.rpc('rifqy_supplier_payment',{p_data:{id:'SP-'+newId(),purchase_id:purchaseId,amount:amountText,method,note}});
+  const {error}=await sb.rpc('rifqy_supplier_payment',{p_data:{id:pendingSupplierPayment.id,purchase_id:purchaseId,amount:amountText,method,note}});
   if(error)throw error;
-  await refreshOperations();render();toast('Cicilan supplier berhasil dicatat.');
+  pendingSupplierPayment=null;
+  try{await refreshOperations();render();toast('Cicilan supplier berhasil dicatat.')}catch(e){toast('Cicilan tersimpan. Muat ulang untuk melihat saldo terbaru.')}
  }catch(e){toast(authError(e))}finally{cloudBusy=false}
 };
 window.printSupplierReceipt=function(id){
@@ -97,13 +111,17 @@ window.printSupplierReceipt=function(id){
  if(!width)return toast('Pilih 58 atau 80 mm.');
  localStorage.setItem('rifqy-thermal-width',width);
  const rows=items.length?items.map(i=>'<div class="item"><b>'+esc(i.name||db.products.find(x=>x.id===i.product_id)?.name||i.product_id||'Barang')+'</b><div class="pair"><span>'+esc(String(i.qty||0))+' x '+fmt(i.cost)+'</span><span>'+fmt(Number(i.qty||0)*Number(i.cost||0))+'</span></div></div>').join(''):'<p class="muted">Rincian barang belum tersedia pada data nota ini. Total pembelian tetap tercatat.</p>';
- const html='<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Nota Pembelian Supplier</title><style>@page{size:'+width+'mm auto;margin:0}*{box-sizing:border-box}body{margin:0;padding:3mm;width:'+width+'mm;font:11px/1.5 Arial,sans-serif;color:#000}.center{text-align:center}.muted{font-size:10px}h2{font-size:14px;margin:0}.line{border-top:1px dashed #000;margin:8px 0}.pair{display:flex;justify-content:space-between;gap:6px}.pair span:last-child{text-align:right}.item{margin:7px 0;overflow-wrap:anywhere}.item b{display:block}strong{font-weight:700}@media screen{body{margin:20px auto;box-shadow:0 0 0 1px #ddd}}@media print{html,body{height:auto;min-height:0}}</style></head><body><div class="center"><h2>RIFQY PART AC MOBIL</h2><b>NOTA PEMBELIAN SUPPLIER</b></div><div class="line"></div><div>Tanggal: '+esc(date(p.created_at))+'</div><div>Supplier: '+esc(supplier?.name||'-')+'</div><div class="muted">Ref: '+esc(p.id)+'</div><div class="line"></div>'+rows+'<div class="line"></div><div class="pair"><strong>TOTAL</strong><strong>'+fmt(p.total)+'</strong></div><div class="pair"><span>Dibayar</span><span>'+fmt(paid)+'</span></div><div class="pair"><strong>Sisa utang</strong><strong>'+fmt(remaining)+'</strong></div><div class="center" style="margin-top:12px">Dokumen internal toko</div><script>window.onload=function(){setTimeout(function(){window.print()},250)};<\\/script></body></html>';
+ const html='<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Nota Pembelian Supplier</title><style>@page{size:'+width+'mm auto;margin:0}*{box-sizing:border-box}body{margin:0;padding:3mm;width:'+width+'mm;font:11px/1.5 Arial,sans-serif;color:#000}.center{text-align:center}.muted{font-size:10px}h2{font-size:14px;margin:0}.line{border-top:1px dashed #000;margin:8px 0}.pair{display:flex;justify-content:space-between;gap:6px}.pair span:last-child{text-align:right}.item{margin:7px 0;overflow-wrap:anywhere}.item b{display:block}strong{font-weight:700}@media screen{body{margin:20px auto;box-shadow:0 0 0 1px #ddd}}@media print{html,body{height:auto;min-height:0}}</style></head><body><div class="center"><h2>RIFQY PART AC MOBIL</h2><b>NOTA PEMBELIAN SUPPLIER</b></div><div class="line"></div><div>Tanggal: '+esc(date(p.created_at))+'</div><div>Supplier: '+esc(supplier?.name||'-')+'</div><div class="muted">Ref: '+esc(p.id)+'</div><div class="line"></div>'+rows+'<div class="line"></div><div class="pair"><strong>TOTAL</strong><strong>'+fmt(p.total)+'</strong></div><div class="pair"><span>Dibayar</span><span>'+fmt(paid)+'</span></div><div class="pair"><strong>Sisa utang</strong><strong>'+fmt(remaining)+'</strong></div><div class="center" style="margin-top:12px">Dokumen internal toko</div><script>window.onload=function(){setTimeout(function(){window.print()},250)};</script></body></html>';
  const win=window.open('','_blank');if(!win)return toast('Izinkan pop-up untuk mencetak nota.');
  win.document.open();win.document.write(html);win.document.close();
 };
 window.printOperationLabel=function(){
  const p=db.products.find(x=>x.id===$('#op-product')?.value);if(!p)return;
  const win=window.open('','_blank');if(!win)return toast('Izinkan pop-up untuk cetak label');
- win.document.write('<!doctype html><html><head><title>Label barang</title><style>body{font:14px Arial;padding:20px}.label{width:270px;border:1px solid #aaa;padding:14px;text-align:center}svg{max-width:100%}@media print{.label{border:0}}</style></head><body><div class="label"><strong>'+esc(p.name)+'</strong><p>'+esc(p.sku)+'</p><svg id="barcode"></svg><p>'+money(p.retail)+'</p></div><script src="https://partacmobil.my.id/vendor/jsbarcode-3.12.3.all.min.js"><\/script><script>try{JsBarcode("#barcode",'+JSON.stringify(p.sku)+',{format:"CODE128",width:1.5,height:55})}catch(e){};setTimeout(()=>print(),350)<\/script></body></html>');win.document.close();
+ win.document.write('<!doctype html><html><head><title>Label barang</title><style>body{font:14px Arial;padding:20px}.label{width:270px;border:1px solid #aaa;padding:14px;text-align:center}svg{max-width:100%}@media print{.label{border:0}}</style></head><body><div class="label"><strong>'+esc(p.name)+'</strong><p>'+esc(p.sku)+'</p><svg id="barcode"></svg><p>'+money(p.retail)+'</p></div></body></html>');
+ win.document.close();
+ try{JsBarcode(win.document.getElementById('barcode'),p.sku,{format:'CODE128',width:1.5,height:55});}
+ catch(e){return toast('Kode part tidak dapat dicetak sebagai barcode.');}
+ setTimeout(()=>{if(!win.closed)win.print()},350);
 };
 })();
