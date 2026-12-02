@@ -5,7 +5,7 @@ let operations={suppliers:[],purchases:[],expenses:[],stock_counts:[],supplier_p
 const operationsRoutes=['purchasing','cashbook','inventory-count','profit','labels'];
 const navEntries=[['purchasing','Pembelian supplier','package'],['cashbook','Buku kas','wallet'],['inventory-count','Stok opname','clipboard'],['profit','Laba rugi','chart'],['labels','Label barcode','tag']];
 const validNum=x=>Number.isSafeInteger(Number(x))&&Number(x)>=0&&String(x).trim()!=='';
-async function refreshOperations(){if(demoMode||!cloudState)return;const {data,error}=await sb.rpc('rifqy_operations_state');if(error)throw error;operations=data||operations;operationsLoaded=true;operationsError=false;}
+async function refreshOperations(){if(demoMode||!cloudState||!isOwner())return;const {data,error}=await sb.rpc('rifqy_operations_state');if(error)throw error;operations=data||operations;operationsLoaded=true;operationsError=false;}
 window.refreshRifqyOperations=refreshOperations;
 let operationsLoading=false,operationsLoaded=false,operationsError=false;
 async function ensureOperations(){if(operationsLoading)return;operationsLoading=true;operationsError=false;try{await refreshOperations();if(operationsRoutes.includes(location.hash.slice(1)))render()}catch(e){console.warn('Gagal memuat data supplier',e);operationsError=true;if(operationsRoutes.includes(location.hash.slice(1)))render()}finally{operationsLoading=false}}
